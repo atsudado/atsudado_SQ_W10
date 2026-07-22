@@ -11,6 +11,12 @@ const STATE_WIN   = "win";
 
 let gameState = STATE_START;
 let winner = null;
+let roundNumber = 1;
+let maxRounds = 3;
+let p1Score = 0;
+let p2Score = 0;
+let roundTransitionTimer = 0;
+let roundWinnerLabel = null;
 
 // ------------------------------------------------------------
 // SOUNDS & IMAGES
@@ -31,10 +37,14 @@ class Fighter {
     this.x = x;
     this.y = y;
     this.vx = 0;
+    this.vy = 0;
     this.speed = 0.5;
     this.maxSpeed = 4;
     this.friction = 0.78;
     this.r = 28;
+    this.gravity = 0.35;
+    this.jumpForce = -10;
+    this.groundY = groundY - 28;
 
     this.colour = colour;
     this.label = label;
@@ -53,6 +63,7 @@ class Fighter {
     this.punchDir = 1;
 
     this.isBlocking = false;
+    this.isGrounded = true;
 
     this.hitFlash = 0;
 
@@ -60,7 +71,7 @@ class Fighter {
   }
 
   update() {
-    if (gameState !== STATE_FIGHT) return;
+    if (gameState !== STATE_FIGHT || roundTransitionTimer > 0) return;
 
     this.handleInput();
     this.applyPhysics();
@@ -94,6 +105,34 @@ class Fighter {
   applyPhysics() {
     this.x += this.vx;
     this.x = constrain(this.x, this.r, width - this.r);
+
+    this.vy += this.gravity;
+    this.y += this.vy;
+
+    let onPlatform =
+      this.vy >= 0 &&
+      this.y + this.r >= platform.y &&
+      this.y + this.r <= platform.y + platform.h &&
+      this.x + this.r >= platform.x &&
+      this.x - this.r <= platform.x + platform.w;
+
+    if (onPlatform) {
+      this.y = platform.y - this.r;
+      this.vy = 0;
+      this.isGrounded = true;
+    } else if (this.y >= this.groundY) {
+      this.y = this.groundY;
+      this.vy = 0;
+      this.isGrounded = true;
+    } else {
+      this.isGrounded = false;
+    }
+  }
+
+  jump() {
+    if (!this.isGrounded) return;
+    this.vy = this.jumpForce;
+    this.isGrounded = false;
   }
 
   startAttack(targetX) {
@@ -121,7 +160,7 @@ class Fighter {
 
     if (this.health <= 0) {
       this.health = 0;
-      endGame(this.label === "P1" ? "P2" : "P1");
+      finishRound(this.label === "P1" ? "P2" : "P1");
     }
   }
 
@@ -172,6 +211,7 @@ class Fighter {
 // ============================================================
 let fighter1, fighter2;
 let groundY;
+let platform;
 
 // ============================================================
 // preload()
@@ -192,6 +232,12 @@ function preload() {
 function setup() {
   createCanvas(800, 450);
   groundY = height - 80;
+  platform = {
+    x: width / 2 - 90,
+    y: groundY - 120,
+    w: 180,
+    h: 16,
+  };
   setupFighters();
 }
 
@@ -200,7 +246,7 @@ function setupFighters() {
     200,
     groundY - 28,
     color(0, 200, 180),
-    { left: 65, right: 68, attack: 70, block: 71 },
+    { left: 65, right: 68, attack: 70, block: 71, jump: 87 },
     "P1",
   );
 
@@ -208,7 +254,7 @@ function setupFighters() {
     600,
     groundY - 28,
     color(255, 150, 30),
-    { left: LEFT_ARROW, right: RIGHT_ARROW, attack: 75, block: 76 },
+    { left: LEFT_ARROW, right: RIGHT_ARROW, attack: 75, block: 76, jump: UP_ARROW },
     "P2",
   );
 }
@@ -223,11 +269,24 @@ function draw() {
     if (!startMusic.isPlaying()) startMusic.loop();
     drawStartScreen();
   } else if (gameState === STATE_FIGHT) {
-    drawArena();
-    updateAndDrawFighters();
-    checkHits();
-    drawHealthBars();
-    drawFightHUD();
+    if (roundTransitionTimer > 0) {
+      roundTransitionTimer--;
+      drawArena();
+      fighter1.draw();
+      fighter2.draw();
+      drawScoreHUD();
+      drawRoundTransition();
+      if (roundTransitionTimer <= 0) {
+        startNextRound();
+      }
+    } else {
+      drawArena();
+      updateAndDrawFighters();
+      checkHits();
+      drawScoreHUD();
+      drawHealthBars();
+      drawFightHUD();
+    }
   } else if (gameState === STATE_WIN) {
     drawArena();
     fighter1.draw();
@@ -243,14 +302,43 @@ function draw() {
 function startGame() {
   gameState = STATE_FIGHT;
   winner = null;
+  roundNumber = 1;
+  p1Score = 0;
+  p2Score = 0;
+  roundTransitionTimer = 0;
+  roundWinnerLabel = null;
   setupFighters();
   if (startMusic.isPlaying()) startMusic.stop();
   if (!bgMusic.isPlaying()) bgMusic.loop();
 }
 
+function finishRound(winnerLabel) {
+  if (winnerLabel === "P1") p1Score++;
+  else p2Score++;
+
+  roundWinnerLabel = winnerLabel;
+  roundTransitionTimer = 110;
+
+  if (roundNumber >= maxRounds) {
+    let overallWinner = p1Score > p2Score ? "P1" : p2Score > p1Score ? "P2" : null;
+    if (overallWinner) {
+      endGame(overallWinner);
+      return;
+    }
+  }
+
+  roundNumber = min(roundNumber + 1, maxRounds);
+}
+
+function startNextRound() {
+  roundTransitionTimer = 0;
+  setupFighters();
+}
+
 function endGame(winnerLabel) {
   gameState = STATE_WIN;
   winner = winnerLabel;
+  roundTransitionTimer = 0;
   bgMusic.stop();
   startMusic.stop();
   winSound.play();
@@ -271,13 +359,13 @@ function drawStartScreen() {
 
   fill(160);
   textSize(18);
-  text("First to land 3 hits wins", width / 2, height / 2 - 20);
+  text("Best of 3 rounds", width / 2, height / 2 - 20);
 
   textSize(14);
   fill(0, 200, 180);
-  text("P1: A/D move   F attack   G block", width / 2, height / 2 + 30);
+  text("P1: A/D move   W jump   F attack   G block", width / 2, height / 2 + 30);
   fill(255, 150, 30);
-  text("P2: Arrows move   K attack   L block", width / 2, height / 2 + 55);
+  text("P2: Arrows move   Up jump   K attack   L block", width / 2, height / 2 + 55);
 
   fill(255);
   textSize(16);
@@ -306,7 +394,10 @@ function drawArena() {
   noStroke();
   rect(0, groundY, width, height - groundY);
 
-  stroke(80);
+  fill(120, 80, 40);
+  noStroke();
+  rect(platform.x, platform.y, platform.w, platform.h);
+  stroke(180);
   strokeWeight(1);
   line(0, groundY, width, groundY);
 }
@@ -342,10 +433,34 @@ function checkHits() {
   }
 }
 
+function drawScoreHUD() {
+  fill(255, 255, 255, 220);
+  textAlign(CENTER);
+  textSize(16);
+  text("ROUND " + roundNumber + " / " + maxRounds, width / 2, 24);
+  textSize(18);
+  text("P1 " + p1Score + "   :   " + p2Score + " P2", width / 2, 48);
+}
+
+function drawRoundTransition() {
+  fill(0, 0, 0, 170);
+  rect(0, 0, width, height);
+
+  fill(roundWinnerLabel === "P1" ? color(0, 200, 180) : color(255, 150, 30));
+  textAlign(CENTER);
+  textSize(42);
+  text(roundWinnerLabel + " WINS THE ROUND!", width / 2, height / 2 - 20);
+
+  fill(255);
+  textSize(18);
+  text("Next up: Round " + roundNumber + " / " + maxRounds, width / 2, height / 2 + 20);
+  text("Score: P1 " + p1Score + " - " + p2Score + " P2", width / 2, height / 2 + 50);
+}
+
 function drawHealthBars() {
   let barW    = 200;
   let barH    = 18;
-  let barY    = 45;
+  let barY    = 72;
   let padding = 30;
 
   let p1W = map(fighter1.health, 0, fighter1.maxHealth, 0, barW);
@@ -374,9 +489,9 @@ function drawFightHUD() {
   fill(120);
   textSize(12);
   textAlign(LEFT);
-  text("A/D move   F attack   G block", 16, height - 12);
+  text("A/D move   W jump   F attack   G block", 16, height - 12);
   textAlign(RIGHT);
-  text("Arrows move   K attack   L block", width - 16, height - 12);
+  text("Arrows move   Up jump   K attack   L block", width - 16, height - 12);
 }
 
 // ============================================================
@@ -389,11 +504,21 @@ function keyPressed() {
     }
   }
 
-  if (keyCode === 70 && gameState === STATE_FIGHT) {
+  if (gameState !== STATE_FIGHT) return;
+
+  if (keyCode === fighter1.controls.jump) {
+    fighter1.jump();
+  }
+
+  if (keyCode === fighter2.controls.jump) {
+    fighter2.jump();
+  }
+
+  if (keyCode === 70) {
     fighter1.startAttack(fighter2.x);
   }
 
-  if (keyCode === 75 && gameState === STATE_FIGHT) {
+  if (keyCode === 75) {
     fighter2.startAttack(fighter1.x);
   }
 }
